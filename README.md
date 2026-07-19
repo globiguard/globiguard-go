@@ -29,8 +29,21 @@ if err != nil {
 }
 
 decision, err := client.GovernedActions.AuthorizeActionOrThrow(ctx, map[string]any{
-    "actionType": "refund",
-    "actor": map[string]any{"id": "user_123"},
+    "context": map[string]any{
+        "actionType": "refund.create",
+        "destination": map[string]any{
+            "type": "custom",
+            "name": "payments-production",
+        },
+        "dataClasses": []string{"CONFIDENTIAL"},
+        "actor": map[string]any{
+            "id": "support-agent-123",
+            "type": "agent",
+        },
+        "purpose": "Resolve an approved customer escalation",
+        "correlationId": "case_456",
+        "idempotencyKey": "case_456:refund:v1",
+    },
 })
 ```
 

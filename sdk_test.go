@@ -6,11 +6,38 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 )
+
+func TestOnlyExplicitExecutableDecisionsProceed(t *testing.T) {
+	for _, executable := range []string{"ALLOW", "MODIFY"} {
+		decision := map[string]any{"decision": executable}
+		result, err := requireExecutableDecision(decision)
+		if err != nil || result["decision"] != executable {
+			t.Fatalf("expected %s to proceed, got %#v, %v", executable, result, err)
+		}
+	}
+
+	for _, stopped := range []struct {
+		decision any
+		kind     string
+	}{
+		{"QUEUE", "QUEUED_FOR_REVIEW"},
+		{"BLOCK", "POLICY_BLOCKED"},
+		{"UNKNOWN", "CONTROL_PLANE_UNAVAILABLE"},
+		{nil, "CONTROL_PLANE_UNAVAILABLE"},
+	} {
+		_, err := requireExecutableDecision(map[string]any{"decision": stopped.decision})
+		var authorityError *AuthorityError
+		if !errors.As(err, &authorityError) || authorityError.Kind != stopped.kind {
+			t.Fatalf("expected %v to fail as %s, got %v", stopped.decision, stopped.kind, err)
+		}
+	}
+}
 
 func TestServerClientHeadersAndReservedHeaderProtection(t *testing.T) {
 	var captured http.Header

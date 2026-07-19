@@ -67,7 +67,13 @@ func (c GovernedActionsClient) AuthorizeActionOrThrow(ctx context.Context, reque
 	if err := c.Actions.Authorize(ctx, request, &decision); err != nil {
 		return nil, err
 	}
-	switch decision["decision"] {
+	return requireExecutableDecision(decision)
+}
+
+func requireExecutableDecision(decision map[string]any) (map[string]any, error) {
+	switch stringValue(decision["decision"]) {
+	case "ALLOW", "MODIFY":
+		return decision, nil
 	case "BLOCK":
 		return nil, &AuthorityError{
 			Kind:            "POLICY_BLOCKED",
@@ -90,8 +96,15 @@ func (c GovernedActionsClient) AuthorizeActionOrThrow(ctx context.Context, reque
 				"approvalState": decision["approvalState"],
 			},
 		}
+	default:
+		return nil, &AuthorityError{
+			Kind:            "CONTROL_PLANE_UNAVAILABLE",
+			Message:         "GlobiGuard returned an unsupported decision; do not perform the downstream business action.",
+			AuthorizationID: stringValue(decision["authorizationId"]),
+			QueueEntryID:    stringValue(decision["queueEntryId"]),
+			SafeDetails:     map[string]any{"decision": decision["decision"]},
+		}
 	}
-	return decision, nil
 }
 
 func (c GovernedActionsClient) RequestApproval(ctx context.Context, request any, out any) error {
@@ -131,13 +144,29 @@ func (c GovernedActionsClient) WaitForApproval(ctx context.Context, queueEntryID
 			return nil, err
 		}
 		status := stringValue(entry["status"])
-		if status == "APPROVED" || status == "AUTO_APPROVED" {
+		if status == "APPROVED" || status == "AUTO_APPROVED" || status == "RESUMED" {
 			return entry, nil
 		}
-		if status == "REJECTED" || status == "EXPIRED" {
+		if status == "REJECTED" || status == "EXPIRED" || status == "FAILED" {
 			return nil, &AuthorityError{
 				Kind:         "POLICY_BLOCKED",
 				Message:      "Queued action resolved as " + status + "; do not perform the downstream business action.",
+				QueueEntryID: stringValue(entry["id"]),
+				SafeDetails:  map[string]any{"status": status},
+			}
+		}
+		if status == "MODIFIED" {
+			return nil, &AuthorityError{
+				Kind:         "STEP_UP_REQUIRED",
+				Message:      "The reviewer approved a modified action summary. Rebuild the real payload from the authoritative review result and request a new authorization before executing it.",
+				QueueEntryID: stringValue(entry["id"]),
+				SafeDetails:  map[string]any{"status": status},
+			}
+		}
+		if status != "PENDING" && status != "ESCALATED" {
+			return nil, &AuthorityError{
+				Kind:         "CONTROL_PLANE_UNAVAILABLE",
+				Message:      "GlobiGuard returned an unsupported approval state; the downstream business action remains stopped.",
 				QueueEntryID: stringValue(entry["id"]),
 				SafeDetails:  map[string]any{"status": status},
 			}

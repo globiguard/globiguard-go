@@ -196,8 +196,50 @@ func (c QueueClient) Decide(ctx context.Context, queueEntryID string, action str
 	if c.ReadOnly {
 		return &ConfigError{Message: "Decide requires a server client."}
 	}
+	if action != "approve" && action != "reject" {
+		return &ConfigError{Message: "Decide action must be approve or reject; use Modify, Escalate, or Resume for other review transitions."}
+	}
 	body := map[string]any{"reviewedBy": reviewedBy, "notes": notes}
 	return c.Transport.Request(ctx, "/v1/queue/"+EncodePathSegment(queueEntryID)+"/"+action, http.MethodPost, nil, body, nil, out)
+}
+
+func (c QueueClient) Modify(ctx context.Context, queueEntryID string, reviewedBy string, notes string, reasonCode string, modifiedPayloadSummary map[string]any, out any) error {
+	if c.ReadOnly {
+		return &ConfigError{Message: "Modify requires a server client."}
+	}
+	if modifiedPayloadSummary == nil {
+		return &ConfigError{Message: "modifiedPayloadSummary is required."}
+	}
+	body := map[string]any{
+		"reviewedBy":             reviewedBy,
+		"notes":                  notes,
+		"reasonCode":             reasonCode,
+		"modifiedPayloadSummary": modifiedPayloadSummary,
+	}
+	return c.Transport.Request(ctx, "/v1/queue/"+EncodePathSegment(queueEntryID)+"/modify", http.MethodPost, nil, body, nil, out)
+}
+
+func (c QueueClient) Escalate(ctx context.Context, queueEntryID string, assignedApproverID string, escalatedBy string, reasonCode string, notes string, out any) error {
+	if c.ReadOnly {
+		return &ConfigError{Message: "Escalate requires a server client."}
+	}
+	if escalatedBy == "" || reasonCode == "" {
+		return &ConfigError{Message: "escalatedBy and reasonCode are required."}
+	}
+	body := map[string]any{
+		"assignedApproverId": assignedApproverID,
+		"escalatedBy":        escalatedBy,
+		"reasonCode":         reasonCode,
+		"notes":              notes,
+	}
+	return c.Transport.Request(ctx, "/v1/queue/"+EncodePathSegment(queueEntryID)+"/escalate", http.MethodPost, nil, body, nil, out)
+}
+
+func (c QueueClient) Resume(ctx context.Context, queueEntryID string, out any) error {
+	if c.ReadOnly {
+		return &ConfigError{Message: "Resume requires a server client."}
+	}
+	return c.Transport.Request(ctx, "/v1/queue/"+EncodePathSegment(queueEntryID)+"/resume", http.MethodPost, nil, map[string]any{}, nil, out)
 }
 
 type WorkflowsClient struct {
