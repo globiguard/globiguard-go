@@ -47,6 +47,11 @@ decision, err := client.GovernedActions.AuthorizeActionOrThrow(ctx, map[string]a
 })
 ```
 
+The helper returns only a current, short-lived, obligation-free `ALLOW` that
+explicitly authorizes the exact action once. `MODIFY`, `QUEUE`, `BLOCK`,
+dry-run, expired, and incomplete responses return an `AuthorityError` and keep
+the downstream action stopped.
+
 ## Auth and keys
 
 GlobiGuard project IDs, secret keys, publishable keys, local credentials, and webhook signing secrets are issued by the GlobiGuard app/control plane. SDK credentials use `local`, `sandbox`, or `live` environments and send the same `x-globiguard-*` headers as the TypeScript SDK.

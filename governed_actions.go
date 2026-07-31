@@ -6,8 +6,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"reflect"
 	"time"
 )
+
+const MaxExecutionAuthorizationTTL = 5 * time.Minute
 
 type IdempotencyKeyInput struct {
 	StableSeed    string
@@ -67,13 +70,11 @@ func (c GovernedActionsClient) AuthorizeActionOrThrow(ctx context.Context, reque
 	if err := c.Actions.Authorize(ctx, request, &decision); err != nil {
 		return nil, err
 	}
-	return requireExecutableDecision(decision)
+	return requireExecutableDecision(decision, isDryRun(request), time.Now())
 }
 
-func requireExecutableDecision(decision map[string]any) (map[string]any, error) {
+func requireExecutableDecision(decision map[string]any, simulation bool, now time.Time) (map[string]any, error) {
 	switch stringValue(decision["decision"]) {
-	case "ALLOW", "MODIFY":
-		return decision, nil
 	case "BLOCK":
 		return nil, &AuthorityError{
 			Kind:            "POLICY_BLOCKED",
@@ -96,6 +97,31 @@ func requireExecutableDecision(decision map[string]any) (map[string]any, error) 
 				"approvalState": decision["approvalState"],
 			},
 		}
+	case "MODIFY":
+		return nil, nonExecutableAuthorization(decision, "MODIFICATIONS_REQUIRE_REAUTHORIZATION", "Apply modifications through a typed handler and reauthorize the exact resulting action before execution.")
+	case "ALLOW":
+		if simulation {
+			return nil, nonExecutableAuthorization(decision, "DRY_RUN_ONLY", "A dry-run decision is not an execution permit. Reauthorize with dryRun disabled.")
+		}
+		executable, explicit := decision["executable"].(bool)
+		if !explicit || !executable || stringValue(decision["nextAction"]) != "EXECUTE_EXACT_ACTION_ONCE" {
+			return nil, nonExecutableAuthorization(decision, "CONTROL_PLANE_MARKED_NON_EXECUTABLE", "The control plane marked this response as non-executable. Reauthorize before execution.")
+		}
+		approvalState := stringValue(decision["approvalState"])
+		if approvalState != "NOT_REQUIRED" && approvalState != "APPROVED" {
+			return nil, nonExecutableAuthorization(decision, "APPROVAL_STATE_NOT_EXECUTABLE", "Resolve review and reauthorize the exact current action before execution.")
+		}
+		expiresAt, err := time.Parse(time.RFC3339Nano, stringValue(decision["expiresAt"]))
+		if err != nil || !expiresAt.After(now) || expiresAt.Sub(now) > MaxExecutionAuthorizationTTL {
+			return nil, nonExecutableAuthorization(decision, "AUTHORIZATION_EXPIRY_INVALID", "Execution authority must have a current, bounded expiry. Reauthorize immediately before execution.")
+		}
+		if nonEmptyCollection(decision["obligations"]) {
+			return nil, nonExecutableAuthorization(decision, "UNFULFILLED_OBLIGATIONS", "Enforce all obligations and reauthorize before execution.")
+		}
+		if nonEmptyCollection(decision["modifications"]) {
+			return nil, nonExecutableAuthorization(decision, "UNFULFILLED_MODIFICATIONS", "Apply all modifications and reauthorize the exact resulting action before execution.")
+		}
+		return decision, nil
 	default:
 		return nil, &AuthorityError{
 			Kind:            "CONTROL_PLANE_UNAVAILABLE",
@@ -104,6 +130,41 @@ func requireExecutableDecision(decision map[string]any) (map[string]any, error) 
 			QueueEntryID:    stringValue(decision["queueEntryId"]),
 			SafeDetails:     map[string]any{"decision": decision["decision"]},
 		}
+	}
+}
+
+func nonExecutableAuthorization(decision map[string]any, reason string, message string) error {
+	return &AuthorityError{
+		Kind:            "STEP_UP_REQUIRED",
+		Message:         message,
+		AuthorizationID: stringValue(decision["authorizationId"]),
+		QueueEntryID:    stringValue(decision["queueEntryId"]),
+		SafeDetails: map[string]any{
+			"decision": decision["decision"],
+			"reason":   reason,
+		},
+	}
+}
+
+func isDryRun(request any) bool {
+	value, ok := request.(map[string]any)
+	if !ok {
+		return false
+	}
+	dryRun, ok := value["dryRun"].(bool)
+	return ok && dryRun
+}
+
+func nonEmptyCollection(value any) bool {
+	if value == nil {
+		return false
+	}
+	reflected := reflect.ValueOf(value)
+	switch reflected.Kind() {
+	case reflect.Array, reflect.Slice, reflect.Map, reflect.String:
+		return reflected.Len() > 0
+	default:
+		return false
 	}
 }
 

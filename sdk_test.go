@@ -14,29 +14,64 @@ import (
 )
 
 func TestOnlyExplicitExecutableDecisionsProceed(t *testing.T) {
-	for _, executable := range []string{"ALLOW", "MODIFY"} {
-		decision := map[string]any{"decision": executable}
-		result, err := requireExecutableDecision(decision)
-		if err != nil || result["decision"] != executable {
-			t.Fatalf("expected %s to proceed, got %#v, %v", executable, result, err)
-		}
+	now := time.Now().UTC()
+	executableAllow := map[string]any{
+		"decision":      "ALLOW",
+		"executable":    true,
+		"nextAction":    "EXECUTE_EXACT_ACTION_ONCE",
+		"approvalState": "NOT_REQUIRED",
+		"expiresAt":     now.Add(time.Minute).Format(time.RFC3339Nano),
+		"obligations":   []any{},
+		"modifications": map[string]any{},
+	}
+	result, err := requireExecutableDecision(executableAllow, false, now)
+	if err != nil || result["decision"] != "ALLOW" {
+		t.Fatalf("expected executable ALLOW to proceed, got %#v, %v", result, err)
 	}
 
 	for _, stopped := range []struct {
 		decision any
 		kind     string
 	}{
+		{"MODIFY", "STEP_UP_REQUIRED"},
 		{"QUEUE", "QUEUED_FOR_REVIEW"},
 		{"BLOCK", "POLICY_BLOCKED"},
 		{"UNKNOWN", "CONTROL_PLANE_UNAVAILABLE"},
 		{nil, "CONTROL_PLANE_UNAVAILABLE"},
 	} {
-		_, err := requireExecutableDecision(map[string]any{"decision": stopped.decision})
+		candidate := cloneMap(executableAllow)
+		candidate["decision"] = stopped.decision
+		_, err := requireExecutableDecision(candidate, false, now)
 		var authorityError *AuthorityError
 		if !errors.As(err, &authorityError) || authorityError.Kind != stopped.kind {
 			t.Fatalf("expected %v to fail as %s, got %v", stopped.decision, stopped.kind, err)
 		}
 	}
+
+	for name, candidate := range map[string]map[string]any{
+		"non executable":    withValue(executableAllow, "executable", false),
+		"wrong next action": withValue(executableAllow, "nextAction", "REAUTHORIZE_EXACT_ACTION"),
+		"pending approval":  withValue(executableAllow, "approvalState", "PENDING"),
+		"expired":           withValue(executableAllow, "expiresAt", now.Add(-time.Second).Format(time.RFC3339Nano)),
+		"unbounded":         withValue(executableAllow, "expiresAt", now.Add(10*time.Minute).Format(time.RFC3339Nano)),
+		"obligations":       withValue(executableAllow, "obligations", []any{"redact"}),
+		"modifications":     withValue(executableAllow, "modifications", map[string]any{"recipient": "safe"}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := requireExecutableDecision(candidate, false, now); err == nil {
+				t.Fatal("expected unresolved authority to fail closed")
+			}
+		})
+	}
+	if _, err := requireExecutableDecision(executableAllow, true, now); err == nil {
+		t.Fatal("expected dry-run ALLOW to fail closed")
+	}
+}
+
+func withValue(input map[string]any, key string, value any) map[string]any {
+	result := cloneMap(input)
+	result[key] = value
+	return result
 }
 
 func TestServerClientHeadersAndReservedHeaderProtection(t *testing.T) {
