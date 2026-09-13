@@ -9,6 +9,10 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -65,6 +69,75 @@ func TestOnlyExplicitExecutableDecisionsProceed(t *testing.T) {
 	}
 	if _, err := requireExecutableDecision(executableAllow, true, now); err == nil {
 		t.Fatal("expected dry-run ALLOW to fail closed")
+	}
+}
+
+func TestSharedActionGovernanceFixtures(t *testing.T) {
+	_, sourceFile, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("could not locate the Go test source")
+	}
+	fixtureBytes, err := os.ReadFile(filepath.Join(filepath.Dir(sourceFile), "testdata", "action-governance-v1.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(fixtureBytes)
+	if got := hex.EncodeToString(digest[:]); got != "7fde92cc2fa2843f5ca9020c8c4d9afd6fcc36adf2efc3d193250621285b40ac" {
+		t.Fatalf("shared fixture hash mismatch: %s", got)
+	}
+	var fixture struct {
+		FixtureContract string `json:"fixture_contract"`
+		SourceContract  string `json:"source_contract"`
+		Cases           []struct {
+			ID       string         `json:"id"`
+			Request  map[string]any `json:"request"`
+			Response map[string]any `json:"response"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(fixtureBytes, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	if fixture.FixtureContract != "globiguard.action-governance.shared-fixtures.v1" || fixture.SourceContract != "2026-04-action-beta" {
+		t.Fatalf("unexpected fixture contract: %#v", fixture)
+	}
+
+	for _, testCase := range fixture.Cases {
+		t.Run(testCase.ID, func(t *testing.T) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != "/v1/actions/authorize" {
+					t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
+				}
+				var request map[string]any
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+					t.Fatal(err)
+				}
+				if !reflect.DeepEqual(request, testCase.Request) {
+					t.Fatalf("request mismatch: got %#v want %#v", request, testCase.Request)
+				}
+				w.Header().Set("content-type", "application/json")
+				if err := json.NewEncoder(w).Encode(testCase.Response); err != nil {
+					t.Fatal(err)
+				}
+			}))
+			defer server.Close()
+
+			client, err := NewServerClient(ClientConfig{
+				Environment: EnvironmentSandbox,
+				Services:    map[string]string{"controlPlane": server.URL},
+				Credential:  SecretCredential("fixture-project", "sk_test_fixture", EnvironmentSandbox),
+				HTTPClient:  server.Client(),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var response map[string]any
+			if err := client.Actions.Authorize(context.Background(), testCase.Request, &response); err != nil {
+				t.Fatal(err)
+			}
+			if response["decision"] != testCase.Response["decision"] {
+				t.Fatalf("decision mismatch: got %#v want %#v", response["decision"], testCase.Response["decision"])
+			}
+		})
 	}
 }
 
